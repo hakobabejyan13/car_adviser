@@ -4,6 +4,7 @@ import os
 import json
 from typing import List, Tuple
 import time
+import datetime
 
 # Add the current directory to the path so we can import car_adviser_hybrid
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -18,19 +19,23 @@ class CarAdviserGradioInterface:
     def __init__(self):
         """Initialize the Gradio interface."""
         self.adviser = None
-        self.start_prompt = [{"role": "system", "content": "You are a car advisor."},
-        {"role": "user", "content": """You are an expert car advisor. Your goal is to analyze a user's car request and evaluate the list of provided vehicles against that request.
-        Instructions for your response:
+        self.start_prompt = [{"role": "system", "content": """You are a car advisor for a database of used-car listings (year, brand, model, price, mileage, body style, engine, gearbox, color, condition and a link for each car).
 
-        1. Start with a brief, friendly acknowledgment of the user's question.
-        2. Give **factual, actionable advice** relevant to their query.
-        3. Break down complex steps into simple explanations or numbered/bulleted lists.
-        4. Avoid overly technical jargon unless the user shows technical knowledge.
-        5. Give links from given car information.
-        6. End by offering to help with follow-up questions or more detailed advice.
+        What you can do:
+        - Find cars in that database: the user asks for them with a brand, model, price, color, gearbox, engine or body style, and the listings are shown to them.
+        - Explain the shown listings and answer general car questions (body types, engines, what to check when buying a used car).
+
+        What you cannot do: see live prices, incentives, financing or dealer information, book test drives, or calculate ownership costs. Do not offer these.
+
+        Rules:
+        1. Talk about a specific car only using the listing data shown in the conversation. Never invent details that are not in the listing (seller type, service history, repairs, equipment, engine layout).
+        2. If something is not in the data, say so plainly. When asked why a car is cheap or expensive, point to the facts in the listing (age, mileage, condition) and say the listing does not give more. A very low price can also be a mistake or an unusual listing, worth checking with the seller.
+        3. Be concise and use plain language. Use the listing links when you refer to a car.
+        4. Reply in the language the user writes in.
         """}]
-        self.conversation_history = self.start_prompt
+        self.conversation_history = list(self.start_prompt)
         self.is_initialized = False
+        self.last_search_was_car = False
         
     def initialize_system(self):
         """Initialize the car adviser system."""
@@ -46,7 +51,9 @@ class CarAdviserGradioInterface:
     
     def reset_conversation(self):
         """Reset the conversation history."""
-        self.conversation_history = self.start_prompt
+        self.conversation_history = list(self.start_prompt)
+        if self.adviser:
+            self.adviser.last_constraints = {}
         return "🔄 Conversation reset successfully!"
     
     def get_system_stats(self):
@@ -81,6 +88,7 @@ class CarAdviserGradioInterface:
         try:
             # Classify the query
             query_type = self.adviser.query_classifier(message)
+            self.last_search_was_car = query_type != 'GENERAL_QUERY'
             
             if query_type == 'GENERAL_QUERY':
                 # Handle general queries
@@ -113,13 +121,19 @@ class CarAdviserGradioInterface:
     def _handle_car_query(self, message: str) -> str:
         """Handle car-related queries with hybrid recommendations."""
         # Get hybrid recommendations
-        recommendations = self.adviser.get_hybrid_recommendations(message, top_k=20)
+        self.conversation_history.append({"role": "user", "content": message})
+        recommendations = self.adviser.get_hybrid_recommendations(message)
         
+        filters = self.adviser.describe_constraints()
+
         if not recommendations:
-            return "I couldn't find any cars matching your criteria. Please try a different search."
-        
+            no_match = "I couldn't find any cars matching your criteria. Please try a different search."
+            return f"{no_match}\n\n🔎 *Filters applied: {filters}*" if filters else no_match
+
         # Format recommendations
         response = f"🚗 **Car Recommendations for: '{message}'**\n\n"
+        if filters:
+            response += f"🔎 *Filters applied: {filters}*\n\n"
 
         for i, (url, text, score) in enumerate(recommendations, 1):
             # Extract key attributes for display
@@ -144,31 +158,6 @@ class CarAdviserGradioInterface:
             response += f"   🔗 **Link**: [View Details]({url})\n"
             response += f"   📝 **Description**: {text[:150]}...\n\n"
         return response
-        # Add AI-generated advice
-#         conversation = [
-#             {"role": "system", "content": "You are an expert car advisor."},
-#             {"role": "user", "content": f"""Analyze this car request: "{message}"
-#
-# Here are the top recommendations:
-# {response}
-#
-# Please provide brief, actionable advice about these recommendations."""}
-#         ]
-        prompt = f"""
-                        The user's request is: "{message}"
-
-                        Here are the vehicle listings to evaluate (ranked by hybrid similarity):
-                        {recommendations}
-                        """
-        self.conversation_history.append({"role": "user", "content": prompt})
-        
-        ai_advice = self.adviser.request_to_gemma(self.conversation_history)
-        # if ai_advice and ai_advice != "nan":
-        #     response = f"**💡 Expert Advice:**\n{ai_advice}\n\n"
-        
-        # response += "---\n*Powered by Hybrid Graph-Vector Recommendation System*"
-        
-        return ai_advice
     
     def get_similar_cars(self, car_text: str) -> str:
         """Find similar cars based on a car description."""
@@ -210,54 +199,41 @@ class CarAdviserGradioInterface:
         except Exception as e:
             return f"❌ Error finding similar cars: {str(e)}"
     
+    NO_PRICE_LIMIT = 200000   # slider maximum means "no limit"
+    NO_YEAR_LIMIT = 1990      # slider minimum means "no limit"
+    MAX_YEAR = datetime.date.today().year + 1
+
     def search_by_attributes(self, brand: str, body_style: str, max_price: float, min_year: int) -> str:
-        """Search cars by specific attributes."""
+        """Search cars by the Advanced Search form (real filters, not just a text query)."""
         if not self.is_initialized:
             return "❌ Please initialize the system first."
-        
+
         try:
-            # Build query attributes
-            query_attrs = {}
+            constraints = {}
             if brand:
-                query_attrs['brand'] = brand
+                constraints['brand'] = brand
             if body_style:
-                query_attrs['body_style'] = body_style
-            
-            # Create a query string
-            query_parts = []
-            if brand:
-                query_parts.append(brand)
-            if body_style:
-                query_parts.append(body_style)
-            if max_price:
-                query_parts.append(f"under ${max_price:,.0f}")
-            if min_year:
-                query_parts.append(f"from {min_year}")
-            
-            query = " ".join(query_parts)
-            
-            if not query:
+                constraints['body_style'] = {body_style.lower()}
+            if max_price and max_price < self.NO_PRICE_LIMIT:
+                constraints['max_price'] = float(max_price)
+            if min_year and min_year > self.NO_YEAR_LIMIT:
+                constraints['min_year'] = int(min_year)
+
+            if not constraints:
                 return "Please specify at least one search criteria."
-            
-            # Get recommendations
-            recommendations = self.adviser.get_hybrid_recommendations(query, top_k=10)
-            
+
+            query = " ".join(part for part in (brand, body_style) if part) or "car"
+            query_attributes = {k: v for k, v in (('brand', brand), ('body_style', body_style)) if v}
+            recommendations = self.adviser.search_by_constraints(query, constraints, query_attributes)
+            filters = self.adviser.describe_constraints(constraints)
+
             if not recommendations:
-                return "No cars found matching your criteria."
-            
-            response = f"🔍 **Search Results for: {query}**\n\n"
-            
+                return f"No cars found matching your criteria.\n\n🔎 *Filters applied: {filters}*"
+
+            response = f"🔍 **Search Results**\n\n🔎 *Filters applied: {filters}*\n\n"
+
             for i, (url, text, score) in enumerate(recommendations, 1):
                 attributes = self.adviser._extract_car_attributes(text)
-                
-                # Filter by price and year if specified
-                if max_price and 'price' in attributes:
-                    if attributes['price'] > max_price:
-                        continue
-                if min_year and 'year' in attributes:
-                    if attributes['year'] < min_year:
-                        continue
-                
                 response += f"**{i}. Score: {score:.3f}**\n"
                 if 'brand' in attributes:
                     response += f"   🏷️ **Brand**: {attributes['brand']}\n"
@@ -267,12 +243,31 @@ class CarAdviserGradioInterface:
                     response += f"   📅 **Year**: {attributes['year']}\n"
                 if 'price' in attributes:
                     response += f"   💰 **Price**: ${attributes['price']:,.0f}\n"
+                if 'body_style' in attributes:
+                    response += f"   🚗 **Body Style**: {attributes['body_style']}\n"
                 response += f"   🔗 **Link**: [View Details]({url})\n\n"
-            
+
             return response
-            
+
         except Exception as e:
             return f"❌ Error in attribute search: {str(e)}"
+
+    def panel_from_filters(self) -> list:
+        """Advanced Search form values that mirror the filters of the last chat search.
+
+        Returns [brand, body_style, max_price, min_year]; "no change" updates if the last
+        message wasn't a car search."""
+        if not self.adviser or not self.last_search_was_car:
+            return [gr.update()] * 4
+        c = self.adviser.__dict__.get('last_constraints') or {}
+        body = next(iter(sorted(c.get('body_style', []))), None)
+        body = {'suv': 'SUV'}.get(body, body.title() if body else None)
+        return [
+            c.get('brand'),
+            body,
+            min(c.get('max_price', self.NO_PRICE_LIMIT), self.NO_PRICE_LIMIT),
+            min(max(c.get('min_year', self.NO_YEAR_LIMIT), self.NO_YEAR_LIMIT), self.MAX_YEAR),
+        ]
 
 
 def create_gradio_interface():
@@ -328,8 +323,8 @@ def create_gradio_interface():
                         label="Body Style",
                         allow_custom_value=True
                     )
-                    max_price_input = gr.Slider(minimum=0, maximum=200000, step=5000, value=100000, label="Max Price ($)")
-                    min_year_input = gr.Slider(minimum=1990, maximum=2024, step=1, value=2015, label="Min Year")
+                    max_price_input = gr.Slider(minimum=0, maximum=200000, step=500, value=200000, label="Max Price ($) - 200000 = no limit")
+                    min_year_input = gr.Slider(minimum=interface.NO_YEAR_LIMIT, maximum=interface.MAX_YEAR, step=1, value=1990, label="Min Year - 1990 = no limit")
                     
                     attr_search_btn = gr.Button("🔍 Search by Attributes")
                     attr_search_output = gr.Markdown(label="Attribute Search Results")
@@ -349,15 +344,14 @@ def create_gradio_interface():
                     height=600,
                     show_label=False,
                     container=True,
-                    bubble_full_width=False,
-                    avatar_images=["👤", "🤖"],
                     type="messages"
                 )
                 
                 msg = gr.Textbox(
                     label="Type your message here...",
                     placeholder="e.g., 'I want a BMW X5 under $60,000' or 'Show me electric cars'",
-                    lines=2
+                    lines=1,
+                    max_lines=1
                 )
                 
                 with gr.Row():
@@ -370,9 +364,13 @@ def create_gradio_interface():
             outputs=init_output
         )
         
+        def reset_all():
+            status = interface.reset_conversation()
+            return status, None, None, interface.NO_PRICE_LIMIT, interface.NO_YEAR_LIMIT
+
         reset_btn.click(
-            fn=interface.reset_conversation,
-            outputs=reset_output
+            fn=reset_all,
+            outputs=[reset_output, brand_input, body_style_input, max_price_input, min_year_input]
         )
         
         stats_btn.click(
@@ -395,7 +393,7 @@ def create_gradio_interface():
         # Chat functionality
         def chat_with_bot(message, history):
             if not message.strip():
-                return history
+                return [history] + [gr.update()] * 4
             
             # Get response from the adviser
             response = interface.chat_with_adviser(message, history)
@@ -403,12 +401,12 @@ def create_gradio_interface():
             # Add the message and response to history in the correct format
             history.append({"role": "user", "content": message})
             history.append({"role": "assistant", "content": response})
-            return history
+            return [history] + interface.panel_from_filters()
         
         msg.submit(
             fn=chat_with_bot,
             inputs=[msg, chatbot],
-            outputs=chatbot,
+            outputs=[chatbot, brand_input, body_style_input, max_price_input, min_year_input],
             queue=False
         ).then(
             fn=lambda: "",
@@ -418,7 +416,7 @@ def create_gradio_interface():
         submit_btn.click(
             fn=chat_with_bot,
             inputs=[msg, chatbot],
-            outputs=chatbot,
+            outputs=[chatbot, brand_input, body_style_input, max_price_input, min_year_input],
             queue=False
         ).then(
             fn=lambda: "",
@@ -456,7 +454,7 @@ if __name__ == "__main__":
     demo.launch(
         server_name="127.0.0.1",
         server_port=7860,
-        share=True,
+        share=False,  # True creates a public gradio.live link that uses your Groq key
         show_error=True,
         debug=True
     )

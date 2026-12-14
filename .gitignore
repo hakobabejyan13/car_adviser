@@ -1,0 +1,15 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python / Gradio
+__pycache__/
+*.pyc
+.gradio/
+
+# Embedding model (downloaded automatically from Hugging Face if missing)
+saved_model/
+
+# Generated output
+car_knowledge_graph.png

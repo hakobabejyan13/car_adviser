@@ -7,6 +7,8 @@ import subprocess
 import sys
 import os
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 def check_dependencies():
     """Check if required dependencies are installed."""
     required_packages = [
@@ -18,7 +20,8 @@ def check_dependencies():
         'sentence_transformers',
         'requests',
         'torch',
-        'transformers'
+        'transformers',
+        'dotenv'
     ]
     
     missing_packages = []
@@ -45,13 +48,12 @@ def check_data_files():
     required_files = [
         'embeddings.npy',
         'texts.pkl',
-        'saved_model/'
     ]
     
     missing_files = []
     
     for file_path in required_files:
-        if not os.path.exists(file_path):
+        if not os.path.exists(os.path.join(BASE_DIR, file_path)):
             missing_files.append(file_path)
     
     if missing_files:
@@ -62,6 +64,10 @@ def check_data_files():
         return False
     
     print("✅ All required data files are present!")
+    if not os.path.isfile(os.path.join(BASE_DIR, 'saved_model', 'saved_model', 'model.safetensors')):
+        print("ℹ️  Local model not found - it will be downloaded from Hugging Face on first start.")
+    if not os.environ.get('GROQ_API_KEY') and not os.path.exists(os.path.join(BASE_DIR, '.env')):
+        print("⚠️  No .env file found - copy .env.example to .env and put your Groq API key there.")
     return True
 
 def main():
@@ -71,8 +77,8 @@ def main():
     
     # Check dependencies
     print("\n🔍 Checking dependencies...")
-    # if not check_dependencies():
-    #     return 1
+    if not check_dependencies():
+        return 1
     
     # Check data files
     print("\n📁 Checking data files...")
@@ -88,7 +94,7 @@ def main():
     
     try:
         # Launch the Gradio interface
-        subprocess.run([sys.executable, "car_adviser_gradio.py"])
+        subprocess.run([sys.executable, os.path.join(BASE_DIR, "car_adviser_gradio.py")])
     except KeyboardInterrupt:
         print("\n👋 Interface stopped by user.")
     except Exception as e:

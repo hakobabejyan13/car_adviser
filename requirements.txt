@@ -7,3 +7,4 @@ transformers>=4.20.0
 networkx>=2.6.0
 matplotlib>=3.5.0
 gradio>=4.0.0
+python-dotenv>=1.0.0
